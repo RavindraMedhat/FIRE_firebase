@@ -314,6 +314,12 @@ quantity = ceil(investment / 25 / cmp)
 
 ---
 
+## Versioning
+
+`APP_VERSION` / `APP_VERSION_DATE` / `APP_VERSION_NOTE` at the top of `app.py` are shown at the bottom of the sidebar (with the git short hash when available). **Bump them on every deploy** so the live build can be identified.
+
+---
+
 ## Known behaviours / design decisions
 
 - Buy lots in `buys` are **never deleted on partial sells** — they stay as historical records

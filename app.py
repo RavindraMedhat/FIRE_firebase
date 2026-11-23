@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import hmac
+import math
 import time
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -21,6 +22,23 @@ st.set_page_config(
     layout="wide",
     initial_sidebar_state="expanded",
 )
+
+# Bump on every deploy so the sidebar shows which build is live.
+APP_VERSION = "v1.2"
+APP_VERSION_DATE = "2026-11-23"
+APP_VERSION_NOTE = "Zerodha charges · auto DP/AMC · Buy from Listed ETFs"
+
+
+def _git_short_hash() -> str:
+    try:
+        import subprocess
+        return subprocess.run(
+            ["git", "rev-parse", "--short", "HEAD"], capture_output=True, text=True,
+            timeout=2, cwd=str(Path(__file__).parent),
+        ).stdout.strip()
+    except Exception:
+        return ""
+
 
 _SESSION_PARAM = "s"   # URL query-param key for the session token
 _SESSION_HOURS = 7
@@ -730,6 +748,15 @@ with st.sidebar:
         f'<div style="margin-top:8px;color:#8B93A7;font-size:0.78rem;">'
         f'Last fetched <b style="color:#FAFAFA;">{_format_last_fetch()}</b><br>'
         f'{len(etfs)} ETFs cached'
+        f'</div>',
+        unsafe_allow_html=True,
+    )
+    _gh = _git_short_hash()
+    st.markdown(
+        f'<div style="margin-top:14px;padding-top:10px;border-top:1px solid rgba(255,255,255,0.07);'
+        f'color:#8B93A7;font-size:0.72rem;" title="{APP_VERSION_NOTE}">'
+        f'Version <b style="color:#FAFAFA;">{APP_VERSION}</b> · {APP_VERSION_DATE}'
+        f'{f" · <code>{_gh}</code>" if _gh else ""}'
         f'</div>',
         unsafe_allow_html=True,
     )
@@ -1863,6 +1890,31 @@ def page_listed_etfs() -> None:
     if hc2.button("📜 History", use_container_width=True, disabled=sel_etf is None):
         row = view[view["name"] == sel_etf].iloc[0]
         _history_dialog(str(row["name"]), str(row["type"]))
+
+    # ── Manual buy: any listed ETF/stock, even if it is not in Suggestions ──
+    st.markdown("##### 🛒 Buy from this list")
+    buy_names = st.multiselect(
+        "Pick what you want to buy",
+        etf_options,
+        placeholder="Select one or more ETFs / stocks to buy…",
+        key="lst_buy_names",
+        help="Same buy card as Suggestions. Works for any listed ETF/stock, held or not.",
+    )
+    picks = []
+    for _n in buy_names:
+        _r = view[view["name"] == _n].iloc[0]
+        _cmp = float(_r["cmp"] or 0)
+        if _cmp <= 0:
+            st.warning(f"{_n}: no price available yet — refresh ETFs.")
+            continue
+        _dip = _r["change20DmaVsCmp"]
+        picks.append({
+            "name": str(_r["name"]), "type": str(_r["type"]), "price": _cmp,
+            "quantity": max(1, math.ceil(user.investment / 25 / _cmp)) if user.investment > 0 else 1,
+            "dip": float(_dip) * 100 if pd.notna(_dip) else 0.0,
+        })
+    if picks:
+        _render_fresh_suggestions(picks)
 
 
 _SH_BATCH = 50
