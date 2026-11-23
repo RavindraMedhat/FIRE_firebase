@@ -331,6 +331,11 @@ def _update_stats(delta: dict) -> None:
 
 def rebuild_stats() -> dict:
     """Full rescan of all collections to recompute stats. Called on first use or to repair."""
+    try:  # stored month/FY report snapshots may now be stale (price edits keep record counts the same)
+        import reports_data
+        reports_data.invalidate_all()
+    except Exception:
+        pass
     buys = _collection_to_df("buys", BUY_COLUMNS)
     sells = _collection_to_df("sells", SELL_COLUMNS)
     charges_df = _collection_to_df("charges", CHARGE_COLUMNS)

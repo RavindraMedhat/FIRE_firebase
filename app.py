@@ -15,6 +15,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 import data_manager as dm
+import reports_data as rd
 
 st.set_page_config(
     page_title="FIRE",
@@ -24,9 +25,9 @@ st.set_page_config(
 )
 
 # Bump on every deploy so the sidebar shows which build is live.
-APP_VERSION = "v1.2"
+APP_VERSION = "v1.3"
 APP_VERSION_DATE = "2026-11-23"
-APP_VERSION_NOTE = "Zerodha charges · auto DP/AMC · Buy from Listed ETFs"
+APP_VERSION_NOTE = "New Reports: per-ETF P&L, charges, XIRR, date ranges, stored months/FY"
 
 
 def _git_short_hash() -> str:
@@ -1212,7 +1213,8 @@ def _clear_txn_cache() -> None:
     """Evict paginated Transactions and Sell History session caches after any write."""
     for k in list(st.session_state.keys()):
         if (k.startswith("txn_df_") or k.startswith("txn_cursor_")
-                or k.startswith("sh_df") or k.startswith("sh_cursor")):
+                or k.startswith("sh_df") or k.startswith("sh_cursor")
+                or (k.startswith("rep_2") )):
             del st.session_state[k]
 
 
@@ -2164,19 +2166,7 @@ def page_sell_history() -> None:
             st.rerun()
 
 
-def page_reports() -> None:
-    st.markdown('<h2 style="margin-top:0">📊 Reports</h2>', unsafe_allow_html=True)
-
-    holdings = dm.load_holdings()
-    _s = dm.load_stats()  # load once — reused for summary and avg hold days
-    m = dm.compute_money_summary_from_stats(user, holdings, etfs, _stats=_s)
-
-    # Derive avg hold days from the same stats doc — no second Firestore read
-    _open_inv   = float(_s.get("openInvTotal", 0) or 0)
-    _open_dsum  = float(_s.get("openInvDateSum", 0) or 0)
-    _today_ep   = (date.today() - date(1970, 1, 1)).days
-    avg_hold_days = int(_today_ep - _open_dsum / _open_inv) if _open_inv > 0 else 0
-
+def _reports_headline(m: dict, avg_hold_days: int) -> None:
     # ── Chapter 1 — The headline ──────────────────────────────────────────
     deployed      = m["costBasis"] + m["buyTotalCharges"]
     total_return  = m["unrealizedPL"] + m["sellNetPL"]
@@ -2204,105 +2194,8 @@ def page_reports() -> None:
         unsafe_allow_html=True,
     )
 
-    # ── Chapter 2 — How the money is working ─────────────────────────────
-    st.markdown("<div style='height:14px'></div>", unsafe_allow_html=True)
-    unreal_sign = "+" if m["unrealizedPL"] >= 0 else "−"
-    unreal_pct  = (m["unrealizedPL"] / m["costBasis"] * 100) if m["costBasis"] else 0.0
-    real_sign   = "+" if m["sellNetPL"] >= 0 else "−"
 
-    col_left, col_right = st.columns(2)
-    with col_left:
-        with st.container(border=True):
-            st.markdown(
-                '<div style="font-size:0.68rem;text-transform:uppercase;letter-spacing:.09em;'
-                'opacity:0.45;margin-bottom:10px">Still in market</div>',
-                unsafe_allow_html=True,
-            )
-            st.markdown(metric_card("Cost basis", fmt_money(m["costBasis"], 2)), unsafe_allow_html=True)
-            st.markdown("<div style='height:6px'></div>", unsafe_allow_html=True)
-            st.markdown(
-                metric_card(
-                    "Worth now", fmt_money(m["currentValue"], 2),
-                    delta=f"{unreal_sign}₹{abs(m['unrealizedPL']):,.2f} ({abs(unreal_pct):.2f}%)",
-                    delta_class=pnl_class(m["unrealizedPL"]),
-                ),
-                unsafe_allow_html=True,
-            )
-            st.markdown(
-                f'<div style="margin-top:8px;font-size:0.8rem;opacity:0.55">'
-                f'{len(holdings)} open position{"s" if len(holdings) != 1 else ""}'
-                f'</div>',
-                unsafe_allow_html=True,
-            )
-
-    with col_right:
-        with st.container(border=True):
-            st.markdown(
-                '<div style="font-size:0.68rem;text-transform:uppercase;letter-spacing:.09em;'
-                'opacity:0.45;margin-bottom:10px">Already sold</div>',
-                unsafe_allow_html=True,
-            )
-            st.markdown(
-                metric_card(f"Gross sold ({m['sellCount']} sells)", fmt_money(m["sellGross"], 2)),
-                unsafe_allow_html=True,
-            )
-            st.markdown("<div style='height:6px'></div>", unsafe_allow_html=True)
-            st.markdown(
-                metric_card(
-                    "Net profit after fees", fmt_money(m["sellNetPL"], 2),
-                    delta=f"{real_sign}₹{abs(m['sellNetPL']):,.2f}",
-                    delta_class=pnl_class(m["sellNetPL"]),
-                ),
-                unsafe_allow_html=True,
-            )
-            st.markdown(
-                f'<div style="margin-top:8px;font-size:0.8rem;opacity:0.55">'
-                f'Cash received back: {fmt_money(m["sellInflow"], 2)}'
-                f'</div>',
-                unsafe_allow_html=True,
-            )
-
-    # ── Chapter 3 — What it cost you ─────────────────────────────────────
-    st.markdown("<div style='height:14px'></div>", unsafe_allow_html=True)
-    section("What it cost you")
-
-    total_fees   = m["feesPaidTotal"] + m["chargesTotal"]
-    fee_drag_pct = (total_fees / deployed * 100) if deployed else 0.0
-
-    st.markdown(
-        f'<div style="font-size:1rem;margin-bottom:14px;line-height:1.6">'
-        f'You paid <b>{fmt_money(total_fees, 2)}</b> in total fees — '
-        f'<b>{fee_drag_pct:.2f}%</b> of deployed capital. '
-        f'Break-even on a round-trip trade: <b>~0.33%</b>.'
-        f'</div>',
-        unsafe_allow_html=True,
-    )
-    f1, f2, f3 = st.columns(3)
-    f1.markdown(
-        metric_card(f"Buy fees ({m['buyCount']} buys)", fmt_money(m["buyTotalCharges"], 2)),
-        unsafe_allow_html=True,
-    )
-    f2.markdown(
-        metric_card(f"Sell fees ({m['sellCount']} sells)", fmt_money(m["sellFeesTotal"], 2)),
-        unsafe_allow_html=True,
-    )
-    f3.markdown(
-        metric_card("Demat AMC & charges", fmt_money(m["chargesTotal"], 2)),
-        unsafe_allow_html=True,
-    )
-    with st.expander("Fee breakdown detail"):
-        fees_detail = [
-            ("Brokerage on buys",     m["buyBrokerage"]),
-            ("Statutory on buys",     m["buyTax"]),
-            ("Brokerage on sells",    m["sellBrokerage"]),
-            ("Statutory on sells",    m["sellTax"]),
-            ("Dividend paid to self", m["sellDividend"]),
-            ("Demat AMC & charges",   m["chargesTotal"]),
-        ]
-        dc = st.columns(len(fees_detail))
-        for col, (label, val) in zip(dc, fees_detail):
-            col.markdown(metric_card(label, fmt_money(val, 2)), unsafe_allow_html=True)
-
+def _reports_verify(m: dict) -> None:
     # ── Chapter 4 — Verify the totals ────────────────────────────────────
     st.markdown("<div style='height:18px'></div>", unsafe_allow_html=True)
     section("Verify the totals")
@@ -2364,27 +2257,248 @@ def page_reports() -> None:
                 del st.session_state[_guard]
                 st.rerun()
 
-    # ── Chapter 5 — Month by month ───────────────────────────────────────
-    st.markdown("<div style='height:18px'></div>", unsafe_allow_html=True)
-    with st.expander("Month by month"):
-        monthly = dm.money_by_month(dm.load_buys(), dm.load_sells())
-        if monthly.empty:
-            st.info("No transactions yet.")
+
+def _rep_csv_button(df: pd.DataFrame, label: str, fname: str, key: str) -> None:
+    st.download_button(f"⬇️ {label}", df.to_csv(index=False).encode("utf-8"),
+                       file_name=fname, mime="text/csv", key=key)
+
+
+def _rep_range_ui() -> tuple[date, date, str]:
+    today = date.today()
+    if "rep_earliest" not in st.session_state:
+        st.session_state["rep_earliest"] = rd.earliest_date() or today
+    opts = ["All time", "This month", "Last month", "This FY", "Last FY", "Custom"]
+    choice = st.radio("Period", opts, horizontal=True, key="rep_period", label_visibility="collapsed")
+    fs, _fe = rd.fy_bounds(today)
+    if choice == "All time":
+        return st.session_state["rep_earliest"].replace(day=1), today, choice
+    if choice == "This month":
+        return today.replace(day=1), today, choice
+    if choice == "Last month":
+        e = today.replace(day=1) - timedelta(days=1)
+        return e.replace(day=1), e, choice
+    if choice == "This FY":
+        return fs, today, f"This FY ({rd.fy_key(fs)})"
+    if choice == "Last FY":
+        ps = date(fs.year - 1, 4, 1)
+        return ps, fs - timedelta(days=1), f"Last FY ({rd.fy_key(ps)})"
+    c1, c2 = st.columns(2)
+    d1 = c1.date_input("From", value=today.replace(day=1), key="rep_from")
+    d2 = c2.date_input("To", value=today, key="rep_to")
+    if d1 > d2:
+        st.warning("'From' is after 'To'.")
+        d1, d2 = d2, d1
+    return d1, d2, f"{d1:%d %b %Y} → {d2:%d %b %Y}"
+
+
+def _rep_etf_table(rep: dict, holdings: pd.DataFrame, all_time: bool) -> pd.DataFrame:
+    rows = {r["name"]: dict(r) for r in rep["total"]["perEtf"]}
+    cmp_by_name = etfs.set_index("name")["cmp"].to_dict() if not etfs.empty else {}
+    open_by_name = {}
+    for _, h in holdings.iterrows():
+        open_by_name[str(h["etfName"])] = (int(h["totalQuantity"]), float(h["averagePrice"]), str(h.get("etfType", "")))
+    names = set(rows) | (set(open_by_name) if all_time else set())
+    out = []
+    for n in sorted(names):
+        r = rows.get(n, {})
+        oq, oavg, otype = open_by_name.get(n, (0, 0.0, ""))
+        cmp_ = float(cmp_by_name.get(n, 0) or 0)
+        unreal = (cmp_ - oavg) * oq if oq and cmp_ > 0 else 0.0
+        realized = float(r.get("realizedPL", 0.0))
+        hw = float(r.get("holdWeight", 0.0))
+        out.append({
+            "Name": n, "Type": r.get("type") or otype,
+            "Bought ₹": float(r.get("buyValue", 0.0)), "Sold ₹": float(r.get("sellValue", 0.0)),
+            "Realized P&L": realized,
+            "Charges": float(r.get("buyCharges", 0.0)) + float(r.get("sellCharges", 0.0)),
+            "Avg hold days": (float(r.get("holdWeighted", 0.0)) / hw) if hw > 0 else None,
+            "Open qty": oq, "Avg buy": oavg if oq else None, "CMP": cmp_ if oq else None,
+            "Unrealized P&L (now)": unreal if oq else None,
+            "Total P&L": realized + unreal,
+        })
+    df = pd.DataFrame(out)
+    if df.empty:
+        return df
+    return df.sort_values("Total P&L", ascending=False).reset_index(drop=True)
+
+
+def page_reports() -> None:
+    st.markdown('<h2 style="margin-top:0">📊 Reports</h2>', unsafe_allow_html=True)
+
+    holdings = dm.load_holdings()
+    _s = dm.load_stats()  # load once — reused for summary and avg hold days
+    m = dm.compute_money_summary_from_stats(user, holdings, etfs, _stats=_s)
+    _open_inv  = float(_s.get("openInvTotal", 0) or 0)
+    _open_dsum = float(_s.get("openInvDateSum", 0) or 0)
+    _today_ep  = (date.today() - date(1970, 1, 1)).days
+    avg_hold_days = int(_today_ep - _open_dsum / _open_inv) if _open_inv > 0 else 0
+
+    d_from, d_to, label = _rep_range_ui()
+    all_time = label == "All time"
+
+    _ck = f"rep_{d_from}_{d_to}"
+    if _ck not in st.session_state:
+        with st.spinner("Building report…"):
+            st.session_state[_ck] = rd.build_report(d_from, d_to)
+    rep = st.session_state[_ck]
+    tot = rep["total"]
+    stt = rep["status"]
+    st.caption(
+        f"{label}: {d_from:%d %b %Y} → {d_to:%d %b %Y} · "
+        f"{len(stt['reused'])} stored period(s) reused, {len(stt['created'])} stored now, "
+        f"{len(stt['recomputed'])} refreshed · " + ", ".join(rep["pieces"][-6:])
+    )
+
+    realized = sum(r["realizedPL"] for r in tot["perEtf"])
+    buy_val = sum(r["buyValue"] for r in tot["perEtf"])
+    sell_val = sum(r["sellValue"] for r in tot["perEtf"])
+    trade_fees = tot["totals"].get("buyBrokerage", 0) + tot["totals"].get("buyStatutory", 0) \
+        + tot["totals"].get("sellBrokerage", 0) + tot["totals"].get("sellStatutory", 0)
+    other_fees = sum(tot["charges"].values())
+    all_fees = trade_fees + other_fees
+
+    tab_sum, tab_etf, tab_chg, tab_mon = st.tabs(["Summary", "By ETF / stock", "Charges", "Monthly & checks"])
+
+    # ── Summary ───────────────────────────────────────────────────────────
+    with tab_sum:
+        _reports_headline(m, avg_hold_days)
+        st.markdown("<div style='height:12px'></div>", unsafe_allow_html=True)
+        st.markdown(f"**{label}**")
+        k = st.columns(4)
+        k[0].markdown(metric_card("Bought", fmt_money(buy_val, 0)), unsafe_allow_html=True)
+        k[1].markdown(metric_card("Sold", fmt_money(sell_val, 0)), unsafe_allow_html=True)
+        k[2].markdown(metric_card("Realized P&L", fmt_money(realized, 2),
+                                  delta=f"{'+' if realized >= 0 else '−'}₹{abs(realized):,.2f}",
+                                  delta_class=pnl_class(realized)), unsafe_allow_html=True)
+        k[3].markdown(metric_card("All charges", fmt_money(all_fees, 2),
+                                  delta=f"{(all_fees / buy_val * 100) if buy_val else 0:.2f}% of bought"),
+                      unsafe_allow_html=True)
+        st.markdown("<div style='height:10px'></div>", unsafe_allow_html=True)
+        st.markdown("**Right now (not period-based)**")
+        n = st.columns(4)
+        unreal = m["unrealizedPL"]
+        n[0].markdown(metric_card("Cost basis (open)", fmt_money(m["costBasis"], 0)), unsafe_allow_html=True)
+        n[1].markdown(metric_card("Worth now", fmt_money(m["currentValue"], 0),
+                                  delta=f"{'+' if unreal >= 0 else '−'}₹{abs(unreal):,.2f}",
+                                  delta_class=pnl_class(unreal)), unsafe_allow_html=True)
+        n[2].markdown(metric_card("Cash in hand", fmt_money(m["remainingCash"], 0)), unsafe_allow_html=True)
+        cf = dm.load_cashflow()
+        flows = []
+        for _, r in cf.iterrows():
+            try:
+                dt = pd.to_datetime(r["date"], format="mixed", errors="coerce")
+                if pd.isna(dt):
+                    continue
+                amt = float(r["amount"])
+                flows.append((dt.date(), -amt if str(r["type"]) == "deposit" else amt))
+            except Exception:
+                continue
+        value_now = m["currentValue"] + m["remainingCash"]
+        flows.append((date.today(), value_now))
+        xr = rd.xirr(flows)
+        net_dep = user.totalDeposited
+        simple = ((value_now - net_dep) / net_dep * 100) if net_dep else 0.0
+        n[3].markdown(metric_card("Return on deposits", f"{simple:+.2f}%",
+                                  delta=(f"XIRR {xr * 100:,.1f}% / yr" if xr is not None else "XIRR n/a")),
+                      unsafe_allow_html=True)
+        st.caption("Return = (holdings worth now + cash − net deposits) ÷ net deposits. XIRR annualises it by the "
+                   "dates of your deposits; for an account only a few months old it overstates the yearly rate.")
+
+    # ── By ETF / stock ────────────────────────────────────────────────────
+    with tab_etf:
+        df = _rep_etf_table(rep, holdings, all_time)
+        if df.empty:
+            st.info("No trades in this period.")
         else:
-            mv = monthly.copy()
-            mv.columns = ["Month", "Spent on buys", "Buy fees",
-                          "Got from sells", "Sell fees", "Dividend out", "Net flow"]
+            tot_row = {c: None for c in df.columns}
+            tot_row.update({"Name": "TOTAL"})
+            for c in ["Bought ₹", "Sold ₹", "Realized P&L", "Charges", "Unrealized P&L (now)", "Total P&L"]:
+                tot_row[c] = float(df[c].fillna(0).sum())
+            show = pd.concat([df, pd.DataFrame([tot_row])], ignore_index=True)
             st.dataframe(
-                mv, use_container_width=True, hide_index=True,
+                show, use_container_width=True, hide_index=True,
                 column_config={
-                    "Spent on buys":  st.column_config.NumberColumn(format="₹%.2f"),
-                    "Buy fees":       st.column_config.NumberColumn(format="₹%.4f"),
-                    "Got from sells": st.column_config.NumberColumn(format="₹%.2f"),
-                    "Sell fees":      st.column_config.NumberColumn(format="₹%.4f"),
-                    "Dividend out":   st.column_config.NumberColumn(format="₹%.2f"),
-                    "Net flow":       st.column_config.NumberColumn(format="₹%.2f"),
+                    "Bought ₹": st.column_config.NumberColumn(format="₹%.0f"),
+                    "Sold ₹": st.column_config.NumberColumn(format="₹%.0f"),
+                    "Realized P&L": st.column_config.NumberColumn(format="₹%.2f"),
+                    "Charges": st.column_config.NumberColumn(format="₹%.2f"),
+                    "Avg hold days": st.column_config.NumberColumn(format="%.0f d"),
+                    "Avg buy": st.column_config.NumberColumn(format="₹%.2f"),
+                    "CMP": st.column_config.NumberColumn(format="₹%.2f"),
+                    "Unrealized P&L (now)": st.column_config.NumberColumn(format="₹%.2f"),
+                    "Total P&L": st.column_config.NumberColumn(format="₹%.2f"),
                 },
             )
+            st.caption("Realized = sells in the period (net of charges). Unrealized uses today's price and is "
+                       + ("shown for every open position." if all_time else "shown only for ETFs traded in the period."))
+            _rep_csv_button(show, "Download CSV", f"fire_by_etf_{d_from}_{d_to}.csv", "rep_dl_etf")
+
+    # ── Charges ───────────────────────────────────────────────────────────
+    with tab_chg:
+        t = tot["totals"]; cats = tot["charges"]
+        lines = [
+            ("Brokerage on buys", t.get("buyBrokerage", 0)),
+            ("Statutory on buys (STT, stamp, exchange, SEBI, GST)", t.get("buyStatutory", 0)),
+            ("Brokerage on sells", t.get("sellBrokerage", 0)),
+            ("Statutory on sells (STT, exchange, SEBI, GST)", t.get("sellStatutory", 0)),
+            ("DP charges", cats.get("DP charges", 0)),
+            ("Demat AMC", cats.get("Demat AMC", 0)),
+            ("DDPI activation", cats.get("DDPI activation", 0)),
+            ("Other charges", cats.get("Other charges", 0)),
+        ]
+        cdf = pd.DataFrame(lines, columns=["Charge", "Amount ₹"])
+        cdf["% of bought"] = cdf["Amount ₹"].apply(lambda v: (v / buy_val * 100) if buy_val else 0.0)
+        cdf = pd.concat([cdf, pd.DataFrame([{"Charge": "TOTAL", "Amount ₹": all_fees,
+                                              "% of bought": (all_fees / buy_val * 100) if buy_val else 0.0}])],
+                        ignore_index=True)
+        st.dataframe(cdf, use_container_width=True, hide_index=True, column_config={
+            "Amount ₹": st.column_config.NumberColumn(format="₹%.2f"),
+            "% of bought": st.column_config.NumberColumn(format="%.3f %%"),
+        })
+        if realized:
+            st.caption(f"Charges are {all_fees / abs(realized) * 100:.1f}% of this period's realized P&L "
+                       f"(₹{realized:,.2f}). Round trip costs about 0.02% on ETFs and 0.25% on stocks.")
+        _rep_csv_button(cdf, "Download CSV", f"fire_charges_{d_from}_{d_to}.csv", "rep_dl_chg")
+
+    # ── Monthly & checks ──────────────────────────────────────────────────
+    with tab_mon:
+        mrows = []
+        for mo in rep["months"]:
+            a = mo["agg"]; tt = a["totals"]
+            fees = tt.get("buyBrokerage", 0) + tt.get("buyStatutory", 0) + tt.get("sellBrokerage", 0) \
+                + tt.get("sellStatutory", 0) + sum(a["charges"].values())
+            mrows.append({
+                "Month": mo["key"], "Source": mo["source"],
+                "Bought ₹": sum(r["buyValue"] for r in a["perEtf"]),
+                "Sold ₹": sum(r["sellValue"] for r in a["perEtf"]),
+                "Realized P&L": sum(r["realizedPL"] for r in a["perEtf"]),
+                "All charges": fees,
+            })
+        if not mrows:
+            st.info("No data for this period.")
+        else:
+            mdf = pd.DataFrame(mrows)
+            st.dataframe(mdf, use_container_width=True, hide_index=True, column_config={
+                "Bought ₹": st.column_config.NumberColumn(format="₹%.0f"),
+                "Sold ₹": st.column_config.NumberColumn(format="₹%.0f"),
+                "Realized P&L": st.column_config.NumberColumn(format="₹%.2f"),
+                "All charges": st.column_config.NumberColumn(format="₹%.2f"),
+            })
+            _rep_csv_button(mdf, "Download CSV", f"fire_monthly_{d_from}_{d_to}.csv", "rep_dl_mon")
+        st.caption("Finished months and financial years are stored once and reused; the current month and partial "
+                   "months at the edges of a custom range are read live.")
+        if all_time:
+            diff_pl = realized - float(_s.get("sellNetPL", 0) or 0)
+            st.caption(f"Cross-check vs running totals: realized P&L difference ₹{diff_pl:+.4f}.")
+        if st.button("♻️ Rebuild stored reports", key="rep_rebuild",
+                     help="Deletes the stored month/year snapshots; they are rebuilt from your records on the next visit."):
+            rd.invalidate_all()
+            for key in [k for k in st.session_state if str(k).startswith("rep_") and k not in ("rep_period",)]:
+                if key.startswith("rep_2") or key == "rep_earliest":
+                    del st.session_state[key]
+            st.rerun()
+        with st.expander("Verify the totals"):
+            _reports_verify(m)
 
     if len(holdings) > 20:
         st.warning("⚠️ Holdings count exceeds 20.")
