@@ -317,7 +317,7 @@
       <li><a href="#structure">3. Project structure</a></li>
       <li><a href="#data">4. Firestore data model</a></li>
       <li><a href="#concepts">5. Core concepts</a></li>
-      <li><a href="#charges">6. Kotak charges</a></li>
+      <li><a href="#charges">6. Broker charges (Zerodha)</a></li>
       <li><a href="#flow">7. Application flow</a></li>
       <li><a href="#pages">8. Page walkthrough</a></li>
       <li><a href="#files">9. Key functions</a></li>
@@ -332,12 +332,12 @@
 
     <div class="hero">
       <h1>🔥 FIRE</h1>
-      <div class="tagline">Financial Independence, Retire Early — a Firebase-backed portfolio tracker for Kotak ETF &amp; stock investors.</div>
+      <div class="tagline">Financial Independence, Retire Early — a Firebase-backed portfolio tracker for ETF &amp; stock investors (trading on Zerodha; earlier history from Kotak).</div>
       <div class="hero-pills">
         <span class="pill">Built with <b>Python + Streamlit</b></span>
         <span class="pill"><b>Firebase Firestore</b> backend</span>
         <span class="pill"><b>HMAC</b> session auth</span>
-        <span class="pill">Live <b>Kotak</b> charges</span>
+        <span class="pill">Live <b>Zerodha</b> charges</span>
         <span class="pill"><b>20-DMA</b> based signals</span>
         <span class="pill"><b>8 pages</b></span>
       </div>
@@ -355,8 +355,8 @@
             <li>Tracks current <strong>holdings, buy history, sell history</strong></li>
             <li>Recommends ETFs to buy (deepest dip vs 20-DMA)</li>
             <li>Flags holdings as 🟢 <em>Sell</em> or 🔴 <em>Buy more</em> candidates</li>
-            <li>Auto-computes every <strong>Kotak Securities charge</strong> per trade</li>
-            <li>Tracks <strong>Demat AMC</strong> charges monthly</li>
+            <li>Auto-computes every <strong>Zerodha charge</strong> per trade, plus the DP charge on every sell</li>
+            <li>Tracks <strong>Demat AMC</strong> automatically (Zerodha every 91 days, Kotak monthly while open)</li>
             <li>Full <strong>ledger reconciliation</strong> in Reports page</li>
             <li>Deposit / withdrawal / cashflow tracking</li>
           </ul>
@@ -364,11 +364,11 @@
         <div class="card">
           <h3 style="margin-top:0">What it doesn't do</h3>
           <ul>
-            <li>No broker integration — log trades manually after executing in Kotak app</li>
+            <li>No broker integration — log trades manually after executing in Zerodha</li>
             <li>No multi-user support</li>
             <li>No tax-optimization advice</li>
             <li>No push notifications or scheduling</li>
-            <li>DP charges and STT on equity sells are <em>not yet</em> auto-tracked (logged separately via Charges tab)</li>
+            <li>One-off broker charges (for example DDPI activation) are entered by hand via Settings → Broker Charges</li>
           </ul>
         </div>
       </div>
@@ -605,19 +605,22 @@
 net_pl     = gross_pl − brokerage − tax − dividend_paid_to_self</code></pre>
       <p>The <code>investment</code> field is updated by <code>+net_pl</code> on every sell.</p>
 
-      <h3>Demat AMC auto-deduction</h3>
+      <h3>Zerodha AMC auto-deduction</h3>
+      <p>Every time the app starts, <code>check_and_apply_zerodha_amc</code> works out which 91-day due dates (counted from 21 Sep 2026, after the first free year) have passed and not yet been charged. For each one it deducts ₹88.50 from <code>investment</code> and <code>remainingAmount</code> and writes an "AMC" record dated on the due date. The last charged due date is stored in Firestore <code>meta/zerodha</code> and claimed in a transaction, so two browser tabs cannot charge the same cycle twice.</p>
+
+      <h3>Kotak Demat AMC auto-deduction</h3>
       <p>Every time the app starts, if <code>today − lastAmcDate ≥ 30 days</code>, the configured <code>amcAmount</code> (default ₹18.88 = ₹16 + 18% GST) is automatically deducted from both <code>investment</code> and <code>remainingAmount</code>, a record is written to the <code>charges</code> collection, and <code>lastAmcDate</code> is updated.</p>
     </section>
 
     <!-- ══════════════════════════════════════════════════════════════════ -->
     <section id="charges">
-      <h2><span class="emoji">💰</span> 6. Kotak charges (auto-applied)</h2>
-      <p>All charges are computed by <code>data_manager.compute_kotak_charges(value, etf_type, side)</code> using the Kotak Trade Plan tariff and 2025 statutory rates.</p>
+      <h2><span class="emoji">💰</span> 6. Broker charges — Zerodha (auto-applied)</h2>
+      <p>All charges are computed by <code>data_manager.compute_charges(value, etf_type, side)</code> (old name <code>compute_kotak_charges</code> is kept as an alias) using Zerodha's delivery tariff. Checked against the Zerodha P&amp;L and ledger (Nov 2026): the result is within about ₹0.1 per trade. Trades made on Kotak before the switch keep the charges they were saved with.</p>
 
       <h3>Brokerage</h3>
       <div class="grid-2">
-        <div class="rate"><div class="label">ETFs (Equity / Jewellery)</div><div class="val">0.05%</div><div class="sub">delivery, buy &amp; sell</div></div>
-        <div class="rate"><div class="label">Stocks</div><div class="val">0.10%</div><div class="sub">delivery, buy &amp; sell</div></div>
+        <div class="rate"><div class="label">ETFs (Equity / Jewellery)</div><div class="val">₹0</div><div class="sub">delivery, buy &amp; sell</div></div>
+        <div class="rate"><div class="label">Stocks</div><div class="val">₹0</div><div class="sub">delivery, buy &amp; sell</div></div>
       </div>
 
       <h3>Securities Transaction Tax (STT)</h3>
@@ -634,24 +637,28 @@ net_pl     = gross_pl − brokerage − tax − dividend_paid_to_self</code></pr
         <div class="rate"><div class="label">GST</div><div class="val">18%</div><div class="sub">on brokerage + exchange + SEBI</div></div>
       </div>
 
-      <h3>Charges not auto-computed (log manually via Settings → Charges tab)</h3>
+      <p>Zerodha rounds STT and stamp duty to the nearest whole rupee per trade; the app does the same. The exchange fee uses the NSE rate (BSE trades cost slightly more — negligible).</p>
+
+      <h3>Charges added automatically</h3>
       <div class="grid-2">
-        <div class="rate"><div class="label">DP Charges</div><div class="val">₹27 min / ISIN / day</div><div class="sub">on delivery sells — auto-deducted by Kotak</div></div>
-        <div class="rate"><div class="label">Demat AMC</div><div class="val">₹18.88 / month</div><div class="sub">₹16 + 18% GST — auto-deducted from app every 30 days</div></div>
+        <div class="rate"><div class="label">DP Charge</div><div class="val">₹15.045 / scrip / day</div><div class="sub">₹12.75 + 18% GST on every delivery sell (ETFs and stocks), once per scrip per day, dated on the sell day. Removed again if the sell is reversed.</div></div>
+        <div class="rate"><div class="label">Zerodha AMC</div><div class="val">₹88.50 / 91 days</div><div class="sub">₹75 + 18% GST, counted from the account opening date (21 Sep 2026). First year free, so the first automatic charge is 20 Dec 2027. Settings live in Firestore <code>meta/zerodha</code>; set <code>freeUntil</code> to empty if Zerodha starts charging earlier.</div></div>
+        <div class="rate"><div class="label">Kotak Demat AMC</div><div class="val">₹59 / month</div><div class="sub">still auto-deducted every 30 days while the Kotak demat account stays open</div></div>
+        <div class="rate"><div class="label">Anything else</div><div class="val">Manual</div><div class="sub">e.g. DDPI activation (₹118) via Settings → Broker Charges</div></div>
       </div>
 
-      <h3>Example — Buy 10 units of an Equity ETF @ ₹50 (trade value ₹500)</h3>
+      <h3>Example — Buy ₹10,000 of an Equity ETF</h3>
       <table>
         <tr><th>Component</th><th>Calculation</th><th style="text-align:right">Amount</th></tr>
-        <tr><td>Brokerage</td><td>500 × 0.05%</td><td style="text-align:right">₹ 0.2500</td></tr>
+        <tr><td>Brokerage</td><td>Zerodha delivery</td><td style="text-align:right">₹ 0.0000</td></tr>
         <tr><td>STT</td><td>0 (buy side, ETF)</td><td style="text-align:right">₹ 0.0000</td></tr>
-        <tr><td>Stamp duty</td><td>500 × 0.015%</td><td style="text-align:right">₹ 0.0750</td></tr>
-        <tr><td>Exchange</td><td>500 × 0.00297%</td><td style="text-align:right">₹ 0.0149</td></tr>
-        <tr><td>SEBI</td><td>500 × 0.0001%</td><td style="text-align:right">₹ 0.0005</td></tr>
-        <tr><td>GST</td><td>18% × (0.25 + 0.0149 + 0.0005)</td><td style="text-align:right">₹ 0.0478</td></tr>
-        <tr style="background:rgba(255,107,53,0.08)"><td><strong>Total charges</strong></td><td></td><td style="text-align:right"><strong>₹ 0.3881</strong></td></tr>
+        <tr><td>Stamp duty</td><td>10,000 × 0.015% = 1.50, rounded to the rupee</td><td style="text-align:right">₹ 2.0000</td></tr>
+        <tr><td>Exchange</td><td>10,000 × 0.00297%</td><td style="text-align:right">₹ 0.2970</td></tr>
+        <tr><td>SEBI</td><td>10,000 × 0.0001%</td><td style="text-align:right">₹ 0.0100</td></tr>
+        <tr><td>GST</td><td>18% × (0.297 + 0.01)</td><td style="text-align:right">₹ 0.0553</td></tr>
+        <tr style="background:rgba(255,107,53,0.08)"><td><strong>Total charges</strong></td><td></td><td style="text-align:right"><strong>₹ 2.3623</strong></td></tr>
       </table>
-      <p>On a <em>sell</em>, the same brokerage + statutory rates apply, with STT now 0.001% of the sell value (for ETFs) or 0.10% (for Stocks).</p>
+      <p>On a <em>sell</em>, the same statutory rates apply (no stamp duty), with STT at 0.001% of the sell value for ETFs or 0.10% for Stocks, rounded to the rupee. The DP charge is added automatically.</p>
     </section>
 
     <!-- ══════════════════════════════════════════════════════════════════ -->
@@ -860,7 +867,8 @@ net_pl     = gross_pl − brokerage − tax − dividend_paid_to_self</code></pr
         <tr><td><code>compute_holding_time_stats(holdings, sells, buys)</code></td><td>Returns weighted avg hold days for open positions and per-ETF holdingDays for sell history</td></tr>
         <tr><td><code>money_by_etf(buys, sells, holdings, etfs)</code></td><td>Per-ETF outflow/inflow/P&amp;L breakdown DataFrame</td></tr>
         <tr><td><code>money_by_month(buys, sells)</code></td><td>Month-wise flow DataFrame</td></tr>
-        <tr><td><code>check_and_apply_amc(user)</code></td><td>Auto-deduct AMC if 30 days have passed; write charges doc; update stats</td></tr>
+        <tr><td><code>check_and_apply_amc(user)</code></td><td>Auto-deduct Kotak AMC if 30 days have passed; write charges doc; update stats</td></tr>
+        <tr><td><code>check_and_apply_zerodha_amc(user)</code></td><td>Auto-deduct Zerodha AMC (₹88.50 every 91 days from 21 Sep 2026, after the free year); one charge per missed cycle; claimed in a Firestore transaction</td></tr>
         <tr><td><code>paginate_buys/sells/charges/cashflow()</code></td><td>Cursor-based Firestore pagination with total count</td></tr>
       </table>
 
@@ -925,7 +933,7 @@ streamlit run app.py</code></pre>
       <h2><span class="emoji">🛠️</span> 11. Extending the app</h2>
       <table>
         <tr><th>If you want to…</th><th>Where to edit</th></tr>
-        <tr><td>Change broker rates</td><td><code>KOTAK_RATES</code> dict + <code>*_PCT</code> constants in <code>data_manager.py</code></td></tr>
+        <tr><td>Change broker rates</td><td><code>ZERODHA_RATES</code> dict + <code>*_PCT</code> constants + <code>DP_CHARGE_AMOUNT</code> + <code>ZERODHA_AMC_DEFAULTS</code> in <code>data_manager.py</code></td></tr>
         <tr><td>Change suggestion algorithm</td><td><code>generate_suggestions()</code> in <code>data_manager.py</code></td></tr>
         <tr><td>Change default thresholds</td><td><code>UserSettings</code> dataclass defaults in <code>data_manager.py</code>, or Settings page at runtime</td></tr>
         <tr><td>Add a new page</td><td>Write <code>page_xxx()</code> in <code>app.py</code>, add to sidebar radio list + router if/elif chain</td></tr>
@@ -941,7 +949,7 @@ streamlit run app.py</code></pre>
       <h2><span class="emoji">⚠️</span> 12. Known simplifications</h2>
       <ol>
         <li><strong>Average price ignores buy-side charges.</strong> Cost basis P/L is slightly under-reported by buy fees. This matches how Kotak displays traded average.</li>
-        <li><strong>DP charges not auto-computed.</strong> Kotak deducts ₹27 min / ISIN / day on delivery sells. These must be logged manually via Settings → Add Manual Charge, or the app balance will run slightly higher than the actual Kotak balance over time.</li>
+        <li><strong>DP charges are automatic.</strong> Every sell adds ₹15.045 (Zerodha, once per scrip per day). Sells recorded before the switch to Zerodha keep the DP amounts they were saved with.</li>
         <li><strong>Single-user only.</strong> One password, one Firestore project.</li>
         <li><strong>ETF data freshness</strong> depends on the upstream Google Apps Script — if it's down, the app falls back to the local cache file.</li>
         <li><strong>No retry / offline queue</strong> — Firestore writes fail loudly; there's no local queue for offline operation.</li>

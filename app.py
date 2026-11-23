@@ -537,6 +537,12 @@ def ensure_state() -> None:
         st.session_state.amc_checked = True
         if deducted > 0:
             st.toast(f"🏦 Auto-deducted Demat AMC ₹{deducted:.2f} — next deduction in 30 days.", icon="🏦")
+    if "zamc_checked" not in st.session_state:
+        updated_user, z_deducted = dm.check_and_apply_zerodha_amc(st.session_state.user)
+        st.session_state.user = updated_user
+        st.session_state.zamc_checked = True
+        if z_deducted > 0:
+            st.toast(f"🏦 Auto-deducted Zerodha AMC ₹{z_deducted:.2f} — next one in 91 days.", icon="🏦")
     if "backfilled" not in st.session_state:
         added = dm.backfill_buys_from_holdings()
         st.session_state.backfilled = True
@@ -703,13 +709,13 @@ with st.sidebar:
         f'<div style="background:rgba(255,255,255,0.04);border-radius:10px;padding:12px 14px 6px 14px">'
         f'<div style="font-size:0.65rem;font-weight:700;letter-spacing:.1em;opacity:0.35;margin-bottom:12px">QUICK STATS</div>'
         + _stat("Deposited", fmt_money(deposited, 0),
-                tip="Money you actually transferred from your bank into Kotak.")
+                tip="Money you actually transferred from your bank into your broker.")
         + _stat("After P&L", fmt_money(eff_budget, 0), vc=pl_color,
                 badge=f"{pl_sign}{fmt_money(realized_pl, 0)}", badge_color=pl_color,
                 tip="Deposited + net realized P&L from all sells.")
         + f'<div style="border-top:1px solid rgba(255,255,255,0.07);margin:4px 0 10px"></div>'
         + _stat("Cash in hand", fmt_money(cash, 0), vc=cash_color,
-                tip=f"Liquid cash available ({cash_pct:.1f}% of budget). Matches your Kotak balance.")
+                tip=f"Liquid cash available ({cash_pct:.1f}% of budget). Matches your Zerodha cash balance.")
         + f'</div>',
         unsafe_allow_html=True,
     )
@@ -747,7 +753,7 @@ def page_home() -> None:
 
                 1. Open **⚙️ Settings** → set your total investment
                 2. Go to **💡 Suggestions** → pick an ETF to buy
-                3. After executing the trade in Kotak, confirm it here
+                3. After executing the trade in Zerodha, confirm it here
                 4. Your portfolio will appear on this page with live P/L tracking
                 """
             )
@@ -1132,12 +1138,12 @@ def _sell_form(row: pd.Series) -> None:
     )
 
     kotak_total = st.number_input(
-        "Kotak gross total — Market Rate × Qty (optional)",
+        "Broker gross total — Market Rate × Qty (optional)",
         min_value=0.0,
         value=0.0,
         step=0.01,
         format="%.2f",
-        help="Enter Market Rate × Qty from your Kotak transaction statement "
+        help="Enter Market Rate × Qty from your Zerodha tradebook / contract note "
              "(the gross value BEFORE charges are deducted). "
              "Do NOT enter the net credit amount from the ledger — "
              "that causes charges to be counted twice.",
@@ -1291,7 +1297,7 @@ def _delete_dialog(holding_id: str, name: str, etf_type: str, avg_price: float, 
     refund = value + est_charges["total"]
 
     st.markdown(f"**🗑️ Delete {qty} × {name}?**", unsafe_allow_html=True)
-    st.warning("Use only if bought by mistake (never placed in Kotak).")
+    st.warning("Use only if bought by mistake (never placed with your broker).")
 
     s = st.columns(2)
     s[0].metric("Cost + charges", fmt_money(value) + f" + {fmt_money(est_charges['total'], 2)}")
@@ -1595,9 +1601,9 @@ def _buy_more_form(row: pd.Series) -> None:
         help=f"Default = 10% of your current holding ({int(row['totalQuantity'])} units) → {suggested_qty}",
     )
     kotak_total = st.number_input(
-        "Total paid to Kotak (₹) — optional",
+        "Total paid to broker (₹) — optional",
         min_value=0.0, value=0.0, step=0.01, format="%.2f",
-        help="Paste the exact amount Kotak debited for this trade (without charges). "
+        help="Paste the exact amount your broker debited for this trade (without charges). "
              "Overrides per-unit price.",
         key=f"bkt_{row['id']}",
     )
@@ -2410,7 +2416,7 @@ def page_settings() -> None:
     st.markdown("<div style='height:20px'></div>", unsafe_allow_html=True)
 
     section("Deposit / Withdraw / Charges")
-    tab_dep, tab_wd, tab_ch = st.tabs(["➕ Deposit", "➖ Withdraw", "🏦 Kotak Charges"])
+    tab_dep, tab_wd, tab_ch = st.tabs(["➕ Deposit", "➖ Withdraw", "🏦 Broker Charges"])
 
     # Reset flags are set on successful submit, applied on the NEXT run before widgets render
     if st.session_state.pop("_reset_dep", False):
@@ -2507,20 +2513,20 @@ def page_settings() -> None:
 
     with tab_ch:
         st.caption(
-            "Record charges already deducted by Kotak — Demat AMC, or any other platform fee. "
+            "Record charges already deducted by your broker — Demat AMC, DP charges, or any other platform fee. "
             "Use the date field to backfill past charges."
         )
         with st.form("charges_form"):
             ca, cb = st.columns(2)
             amount = ca.number_input(
                 "Charge amount (₹)", min_value=0.0, step=1.0, format="%.2f",
-                help="e.g. ₹18.88 for monthly Demat AMC.",
+                help="e.g. ₹59 for Kotak's monthly Demat AMC, or ₹88.50 for Zerodha's quarterly AMC.",
                 key="ch_amt",
             )
             charge_date = cb.date_input(
                 "Date debited",
                 value=datetime.today().date(),
-                help="Use the actual date Kotak debited the charge.",
+                help="Use the actual date your broker debited the charge.",
                 key="ch_date",
             )
             cr, cd = st.columns(2)

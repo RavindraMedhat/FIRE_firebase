@@ -151,22 +151,36 @@ diff ≈ 0 (small float rounding OK, > ₹1 signals a real bug)
 
 ---
 
-## Kotak Securities charge structure
+## Broker: Zerodha only (since Nov 2026) — charge structure
+
+The app is Zerodha-only from now on. Kotak-era records stay as history. The Kotak→Zerodha
+transfer was booked on 2026-11-19 by `broker_switch/apply_transfer.py` (marker doc
+`meta/transfer_kotak_zerodha_2026_11`; pre-write backup in `broker_switch/backup_2026-11-19/`).
 
 ```python
-KOTAK_RATES = {
-    "Equity":    {"brokerage_pct": 0.05, "stt_buy_pct": 0.0,  "stt_sell_pct": 0.001},
-    "Jewellery": {"brokerage_pct": 0.05, "stt_buy_pct": 0.0,  "stt_sell_pct": 0.001},
-    "Stocks":    {"brokerage_pct": 0.10, "stt_buy_pct": 0.1,  "stt_sell_pct": 0.1},
+ZERODHA_RATES = {            # KOTAK_RATES is kept as an alias of this
+    "Equity":    {"brokerage_pct": 0.0, "stt_buy_pct": 0.0,  "stt_sell_pct": 0.001},
+    "Jewellery": {"brokerage_pct": 0.0, "stt_buy_pct": 0.0,  "stt_sell_pct": 0.001},
+    "Stocks":    {"brokerage_pct": 0.0, "stt_buy_pct": 0.1,  "stt_sell_pct": 0.1},
 }
-# On every trade:
-exchange_tx = value × 0.00297 / 100
+# On every trade (compute_charges; compute_kotak_charges is an alias):
+stt         = round-to-rupee(value × stt_pct / 100)     # Zerodha rounds STT per trade
+stamp       = round-to-rupee(value × 0.015 / 100)       # buy only
+exchange_tx = value × 0.00297 / 100                     # NSE rate (BSE slightly higher)
 sebi        = value × 0.0001  / 100
-stamp       = value × 0.015   / 100   # buy only
 gst         = (brokerage + exchange_tx + sebi) × 18%
 tax         = stt + stamp + exchange_tx + sebi + gst
 ch["total"] = brokerage + tax
 ```
+
+Checked against the Zerodha P&L/ledger: within about ₹0.1 per trade.
+
+- **DP charge:** ₹15.045 (₹12.75 + GST) per scrip per sell day, added automatically on every sell
+  (ETFs and stocks), dated on the sell day (`_auto_dp_charge`; reversed with the sell).
+- **Zerodha AMC:** ₹88.50 every 91 days from 2026-09-21; first year free, so the first automatic
+  charge is 2027-12-20. Config in Firestore `meta/zerodha` (defaults in `ZERODHA_AMC_DEFAULTS`);
+  set `freeUntil` empty if Zerodha charges earlier. `check_and_apply_zerodha_amc` runs in `ensure_state`.
+- **Kotak AMC** (₹59 monthly, `check_and_apply_amc`) keeps running while the Kotak demat stays open.
 
 ---
 
@@ -208,7 +222,8 @@ Every write that changes portfolio state must:
 | `classify_holdings(holdings, etfs, user)` | dm:1252 | Split into sell/buy/others groups |
 | `compute_money_summary_from_stats(user, holdings, etfs, _stats=)` | dm:1604 | O(1) Reports summary — pass `_stats=` to avoid second load |
 | `compute_holding_time_stats(holdings, sells, buys)` | dm:1901 | Per-ETF weighted avg hold days |
-| `check_and_apply_amc(user)` | dm:556 | Auto-deduct monthly AMC — fresh Firestore read to prevent double-deduction |
+| `check_and_apply_amc(user)` | dm:~590 | Auto-deduct monthly Kotak AMC — fresh Firestore read to prevent double-deduction |
+| `check_and_apply_zerodha_amc(user)` | dm:~640 | Auto-deduct Zerodha AMC every 91 days — one charge per missed cycle, claimed in a Firestore transaction |
 | `backfill_sell_holding_days()` | dm:792 | Stamps holdingDays on old sell records that don't have it |
 | `fetch_buys_for_etf(name)` / `fetch_sells_for_etf(name)` | dm:678/636 | Targeted queries — used by _history_dialog |
 | `buyback_opportunities(sells, etfs, holdings)` | dm:1512 | ETFs sold previously now trading below sell price |
@@ -305,6 +320,8 @@ quantity = ceil(investment / 25 / cmp)
 - `openInvTotal` is maintained via `_update_stats` deltas; `rebuild_stats` uses `holdings` (remaining qty × avg) not buy lot totals
 - `holdingDays` on sells uses `holdingId` to fetch correct buy lots (prevents mixing cycles on sold+repurchased ETFs)
 - `check_and_apply_amc` re-reads `lastAmcDate` fresh from Firestore before deducting (prevents double-deduction from two browser tabs)
+- Date columns hold mixed formats (`YYYY-MM-DD`, with/without microseconds); always parse columns with `pd.to_datetime(..., format="mixed", errors="coerce")` or rows land in "Unknown date"
+- Always take a fresh dated Firestore backup (JSON dump of all collections) before any data write; never delete old backups
 - Suggestion inputs keyed by `sug_p_{name}` / `sug_q_{name}` (not `p_0`) — prevents stale price after buying shifts the list
 - Date range queries use `T23:59:59` suffix on `date_to` — ISO timestamps like `"2026-05-25T14:32"` are lexicographically after plain `"2026-05-25"` so `<=` would miss same-day records
 - `rebuild_stats()` is called by `update_buy_price`, `update_sell_price`, and the maintenance button — not on normal buy/sell

@@ -76,27 +76,44 @@ USER_COLUMNS = [
     "defaultPageSize",
 ]
 
-# ---- Kotak Securities charges (Kotak Trade Plan, delivery, 2025) ----
-KOTAK_RATES = {
-    "Equity":    {"brokerage_pct": 0.05, "stt_buy_pct": 0.0,  "stt_sell_pct": 0.001},
-    "Jewellery": {"brokerage_pct": 0.05, "stt_buy_pct": 0.0,  "stt_sell_pct": 0.001},
-    "Stocks":    {"brokerage_pct": 0.10, "stt_buy_pct": 0.1,  "stt_sell_pct": 0.1},
+# ---- Zerodha delivery charges (checked against Zerodha P&L / ledger, Nov 2026) ----
+# Brokerage is ₹0 on delivery. STT 0.1% on buy AND sell for stocks; ETFs pay none on buy
+# and 0.001% on sell. Exchange fee uses the NSE rate (BSE trades cost slightly more —
+# negligible). Stamp duty is buy-side only. GST 18% applies to exchange + SEBI (not STT/stamp).
+ZERODHA_RATES = {
+    "Equity":    {"brokerage_pct": 0.0, "stt_buy_pct": 0.0,  "stt_sell_pct": 0.001},
+    "Jewellery": {"brokerage_pct": 0.0, "stt_buy_pct": 0.0,  "stt_sell_pct": 0.001},
+    "Stocks":    {"brokerage_pct": 0.0, "stt_buy_pct": 0.1,  "stt_sell_pct": 0.1},
 }
+KOTAK_RATES = ZERODHA_RATES  # old name kept so nothing that imports it breaks
 EXCHANGE_TX_PCT = 0.00297
 SEBI_PCT = 0.0001
 STAMP_DUTY_PCT_BUY = 0.015
 GST_PCT = 18.0
-DP_CHARGE_AMOUNT = 18.88  # ₹16 + 18% GST, empirically confirmed from Kotak ledger
+# Zerodha DP charge: ₹12.75 + 18% GST per scrip per sell day (as debited in the Zerodha
+# ledger; the public price list shows ₹13 + GST = ₹15.34). Applies to ETFs as well as stocks.
+DP_CHARGE_AMOUNT = 15.045
+# Zerodha AMC: ₹75 + 18% GST = ₹88.50 every 91 days from account opening (21 Sep 2026).
+# Free for the first year on accounts opened on/after 1 Jun 2026 (primary account).
+ZERODHA_AMC_DEFAULTS = {
+    "amount": 88.50,
+    "intervalDays": 91,
+    "startDate": "2026-09-21",
+    "freeUntil": "2027-09-21",
+    "lastDue": "",
+}
 
 
-def compute_kotak_charges(value: float, etf_type: str, side: str) -> dict:
-    rates = KOTAK_RATES.get(etf_type, KOTAK_RATES["Equity"])
+def compute_charges(value: float, etf_type: str, side: str) -> dict:
+    rates = ZERODHA_RATES.get(etf_type, ZERODHA_RATES["Equity"])
     brokerage = value * rates["brokerage_pct"] / 100
+    # Zerodha rounds STT and stamp duty to the nearest whole rupee per trade
+    # (seen in the ledger: ITC sell STT 21.225 -> 21, SBIN 9.405 -> 9, small buy stamp 0.96 -> 1).
     if side == "buy":
-        stt = value * rates["stt_buy_pct"] / 100
-        stamp = value * STAMP_DUTY_PCT_BUY / 100
+        stt = float(int(value * rates["stt_buy_pct"] / 100 + 0.5))
+        stamp = float(int(value * STAMP_DUTY_PCT_BUY / 100 + 0.5))
     else:
-        stt = value * rates["stt_sell_pct"] / 100
+        stt = float(int(value * rates["stt_sell_pct"] / 100 + 0.5))
         stamp = 0.0
     exchange_tx = value * EXCHANGE_TX_PCT / 100
     sebi = value * SEBI_PCT / 100
@@ -112,6 +129,9 @@ def compute_kotak_charges(value: float, etf_type: str, side: str) -> dict:
         "total": total,
         "tax": stt + stamp + exchange_tx + sebi + gst,
     }
+
+
+compute_kotak_charges = compute_charges  # old name kept for existing callers
 
 
 HOLDING_COLUMNS = [
@@ -592,6 +612,66 @@ def check_and_apply_amc(user: UserSettings) -> tuple[UserSettings, float]:
     return user, amount
 
 
+def zerodha_amc_due_dates(cfg: dict, today: date) -> list[date]:
+    """Due dates (start + n × interval) that are on/before today, after the free period
+    and after the last charged due date. Pure function — no Firestore access."""
+    start = date.fromisoformat(cfg["startDate"])
+    interval = int(cfg["intervalDays"])
+    free_until = date.fromisoformat(cfg["freeUntil"]) if cfg.get("freeUntil") else None
+    last_due = date.fromisoformat(cfg["lastDue"]) if cfg.get("lastDue") else None
+    out, n = [], 1
+    while True:
+        due = start + timedelta(days=interval * n)
+        if due > today or n > 400:
+            break
+        n += 1
+        if free_until and due <= free_until:
+            continue
+        if last_due and due <= last_due:
+            continue
+        out.append(due)
+    return out
+
+
+def _claim_zerodha_amc_cycle(ref, cfg: dict, due_iso: str) -> bool:
+    """Atomically record `due_iso` as charged. Returns False if another session already did."""
+    @firestore.transactional
+    def _txn(tx):
+        cur = str((ref.get(transaction=tx).to_dict() or {}).get("lastDue", "") or "")
+        if cur and cur >= due_iso:
+            return False
+        tx.set(ref, {**cfg, "lastDue": due_iso})
+        return True
+    return bool(_txn(db.transaction()))
+
+
+def check_and_apply_zerodha_amc(user: UserSettings) -> tuple[UserSettings, float]:
+    """Auto-deduct the Zerodha AMC (₹88.50 every 91 days from 21 Sep 2026, after the
+    first-year waiver). Settings live in Firestore doc meta/zerodha (defaults in code).
+    Re-reads that doc fresh before every charge so two browser tabs cannot double-deduct.
+    One charge per missed cycle, each dated on its due date."""
+    ref = db.collection("meta").document("zerodha")
+    total = 0.0
+    while True:
+        cfg = dict(ZERODHA_AMC_DEFAULTS)
+        cfg.update({k: v for k, v in (ref.get().to_dict() or {}).items() if k in cfg})
+        if float(cfg["amount"]) <= 0:
+            break
+        dues = zerodha_amc_due_dates(cfg, date.today())
+        if not dues:
+            break
+        due = dues[0]
+        amount = float(cfg["amount"])
+        if not _claim_zerodha_amc_cycle(ref, cfg, due.isoformat()):   # atomic claim
+            continue                                                 # another tab got it; re-read
+        user.investment -= amount
+        user.remainingAmount -= amount
+        save_user(user)
+        save_charge("AMC", amount, f"Zerodha AMC (due {due.isoformat()})", due.isoformat())
+        total += amount
+    return user, total
+
+
 # ── Holdings ──────────────────────────────────────────────────────────────────
 
 def load_holdings() -> pd.DataFrame:
@@ -1044,18 +1124,17 @@ def _dp_charge_date(sell_date: date) -> str:
 
 
 def _auto_dp_charge(user: UserSettings, etf_name: str, etf_type: str, ref_date: date | None = None) -> UserSettings:
-    """Auto-add DP charge after a Stocks sell (₹18.88 flat per ISIN per sell day).
-    Skips if a DP charge for this ISIN was already recorded for ref_date (same-ISIN same-day rule)."""
-    if etf_type != "Stocks":
-        return user
+    """Auto-add the Zerodha DP charge after any sell — stocks AND ETFs (₹15.045 flat per
+    scrip per sell day). Skips if a DP charge for this scrip was already recorded for
+    ref_date (same-scrip same-day rule). Dated on the sell day, as Zerodha's ledger posts it."""
     sell_day = ref_date or date.today()
-    charge_date = _dp_charge_date(sell_day)
-    # Duplicate check: skip if DP charge for this ISIN + sell date already exists
+    charge_date = sell_day.isoformat()
+    # Duplicate check: skip if DP charge for this scrip + sell date already exists
     existing = load_charges()
     already = existing[
         existing["chargeType"].isin(["DP Charge", "DP Charges"]) &
-        existing["description"].str.contains(etf_name, na=False) &
-        existing["description"].str.contains(sell_day.isoformat(), na=False)
+        existing["description"].str.contains(etf_name, na=False, regex=False) &
+        existing["description"].str.contains(sell_day.isoformat(), na=False, regex=False)
     ]
     if not already.empty:
         return user
@@ -1069,15 +1148,13 @@ def _auto_dp_charge(user: UserSettings, etf_name: str, etf_type: str, ref_date: 
 
 def _reverse_auto_dp_charge(user: UserSettings, etf_name: str, etf_type: str, sell_date_iso: str) -> UserSettings:
     """Find and delete the auto-added DP charge for this sell, if it exists.
-    Only acts on Stocks type. Matches by etf_name + sell date in description."""
-    if etf_type != "Stocks":
-        return user
+    Matches by etf_name + sell date in description (stocks and ETFs)."""
     sell_date_str = sell_date_iso[:10]  # take date portion only
     charges = load_charges()
     match = charges[
         charges["chargeType"].isin(["DP Charge", "DP Charges"]) &
-        charges["description"].str.contains(etf_name, na=False) &
-        charges["description"].str.contains(sell_date_str, na=False)
+        charges["description"].str.contains(etf_name, na=False, regex=False) &
+        charges["description"].str.contains(sell_date_str, na=False, regex=False)
     ]
     if match.empty:
         return user
