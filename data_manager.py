@@ -1379,25 +1379,31 @@ def generate_suggestions(
         ignore_index=True,
     )
 
+    # Keep the whole 5/3/3 shortlist in one sequence (biggest dip first). Anything already held stays
+    # in the list but is tagged with how much is held and at what average.
+    held_info: dict[str, tuple[int, float]] = {}
     if not holdings.empty:
-        held = set(holdings["etfName"].astype(str).tolist())
-        top = top[~top["name"].isin(held)]
+        for _, h in holdings.iterrows():
+            held_info[str(h["etfName"])] = (int(h["totalQuantity"]), float(h["averagePrice"]))
 
+    top = top.sort_values("change20DmaVsCmp", ascending=True)
     suggestions = []
-    for etf_type, group in top.groupby("type"):
-        if group.empty:
-            continue
-        best = group.sort_values("change20DmaVsCmp", ascending=True).iloc[0]
-        cmp_val = float(best["cmp"])
+    for _, row in top.iterrows():
+        cmp_val = float(row["cmp"])
         if cmp_val <= 0:
             continue
         qty = max(1, math.ceil(user.investment / 25 / cmp_val)) if user.investment > 0 else 1
+        name = str(row["name"])
+        hq, havg = held_info.get(name, (0, 0.0))
         suggestions.append({
-            "type": str(best["type"]),
-            "name": str(best["name"]),
+            "type": str(row["type"]),
+            "name": name,
             "price": cmp_val,
             "quantity": qty,
-            "dip": float(best["change20DmaVsCmp"]),
+            "dip": float(row["change20DmaVsCmp"]),
+            "held": hq > 0,
+            "heldQty": hq,
+            "heldAvg": havg,
         })
     return suggestions
 

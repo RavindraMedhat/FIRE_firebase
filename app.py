@@ -25,9 +25,9 @@ st.set_page_config(
 )
 
 # Bump on every deploy so the sidebar shows which build is live.
-APP_VERSION = "v1.3"
-APP_VERSION_DATE = "2026-11-23"
-APP_VERSION_NOTE = "New Reports: per-ETF P&L, charges, XIRR, date ranges, stored months/FY"
+APP_VERSION = "v1.4"
+APP_VERSION_DATE = "2026-11-26"
+APP_VERSION_NOTE = "Suggestions by category (best not-held first); Home tags holdings that are in Suggestions"
 
 
 def _git_short_hash() -> str:
@@ -992,6 +992,9 @@ def _render_holding_cards(
     df["absPnlPct"] = df["pnlPct"].astype(float).abs().where(has_cmp)
     df = df.sort_values("absPnlPct", ascending=False, na_position="last")
 
+    # Holdings that are also on the Suggestions shortlist get a small chip so you can spot them here.
+    _in_sug = {s["name"]: s for s in st.session_state.get("suggestions", [])}
+
     for _, row in df.iterrows():
         pnl = float(row["pnl"])
         pnl_pct_val = float(row["pnlPct"])
@@ -999,8 +1002,17 @@ def _render_holding_cards(
 
         with st.container(border=True):
             top = st.columns([2.4, 0.9, 0.9, 0.7, 1.7, 1.4])
+            _sug_chip = ""
+            _sg = _in_sug.get(str(row["etfName"]))
+            if _sg:
+                _sug_chip = (
+                    f'<div style="margin-top:4px"><span title="This holding is on the Suggestions page shortlist" '
+                    f'style="display:inline-block;padding:2px 8px;border-radius:10px;font-size:0.72rem;'
+                    f'font-weight:600;background:rgba(245,176,65,0.15);color:#f5b041">'
+                    f'💡 In Suggestions · {float(_sg["dip"]):+.2f}% vs 20-DMA</span></div>'
+                )
             top[0].markdown(
-                f'**{row["etfName"]}** &nbsp; {badge(str(row["etfType"]), "equity")}',
+                f'**{row["etfName"]}** &nbsp; {badge(str(row["etfType"]), "equity")}{_sug_chip}',
                 unsafe_allow_html=True,
             )
             top[1].markdown(
@@ -1662,7 +1674,8 @@ def _buy_more_form(row: pd.Series) -> None:
 
 def page_suggestions() -> None:
     st.markdown('<h2 style="margin-top:0">💡 Buy Suggestions</h2>', unsafe_allow_html=True)
-    st.caption("Top picks across Equity, Jewellery, and Stocks — based on greatest dip vs 20-DMA.")
+    st.caption("Shortlist across Equity (5), Jewellery (3) and Stocks (3) — biggest dip vs 20-DMA first. "
+               "Things you already hold stay in the list and are tagged.")
 
     suggestions = st.session_state.get("suggestions", [])
     if not suggestions:
@@ -1670,12 +1683,15 @@ def page_suggestions() -> None:
         return
 
     # Quick summary
-    total_cost = sum(s["price"] * s["quantity"] for s in suggestions)
+    new_picks = [s for s in suggestions if not s.get("held")]
+    held_n = len(suggestions) - len(new_picks)
+    total_cost = sum(s["price"] * s["quantity"] for s in new_picks)
     types = {s["type"] for s in suggestions}
     c = st.columns(3)
-    c[0].markdown(metric_card("Suggestions", f"{len(suggestions)}"), unsafe_allow_html=True)
+    c[0].markdown(metric_card("Suggestions", f"{len(suggestions)}",
+                              delta=(f"{held_n} already held" if held_n else "")), unsafe_allow_html=True)
     c[1].markdown(metric_card("Types covered", ", ".join(sorted(types))), unsafe_allow_html=True)
-    c[2].markdown(metric_card("If you buy all", fmt_money(total_cost)), unsafe_allow_html=True)
+    c[2].markdown(metric_card("If you buy all new", fmt_money(total_cost)), unsafe_allow_html=True)
     st.markdown("<div style='height:12px'></div>", unsafe_allow_html=True)
 
     fresh_label = f"✨ Fresh picks ({len(suggestions)})"
@@ -1688,7 +1704,7 @@ def page_suggestions() -> None:
         key="sug_mode",
     )
     if selected == fresh_label:
-        _render_fresh_suggestions(suggestions)
+        _render_categorised_suggestions(suggestions)
     else:
         _render_buyback_section()
 
@@ -1755,6 +1771,54 @@ def _render_buyback_section() -> None:
                     )
 
 
+_CAT_META = {
+    "Equity":    ("📈", "Equity ETFs"),
+    "Jewellery": ("🥇", "Jewellery (Gold / Silver) ETFs"),
+    "Stocks":    ("🏢", "Stocks"),
+}
+
+
+def _render_categorised_suggestions(suggestions: list[dict]) -> None:
+    """One section per category: the best pick (biggest dip) is shown up front; the rest of that
+    category's shortlist, in dip order, sits inside 'See all'."""
+    order = [t for t in ["Equity", "Jewellery", "Stocks"] if any(x["type"] == t for x in suggestions)]
+    order += sorted({x["type"] for x in suggestions} - set(order))
+    for cat in order:
+        items = sorted((x for x in suggestions if x["type"] == cat), key=lambda x: x["dip"])
+        icon, title = _CAT_META.get(cat, ("📌", cat))
+        held_n = sum(1 for x in items if x.get("held"))
+        st.markdown(
+            f'<div style="display:flex;align-items:baseline;gap:10px;margin:14px 0 6px">'
+            f'<span style="font-size:1.05rem;font-weight:700">{icon} {title}</span>'
+            f'<span style="font-size:0.78rem;opacity:0.55">{len(items)} in shortlist'
+            f'{f" · {held_n} already held" if held_n else ""}</span></div>',
+            unsafe_allow_html=True,
+        )
+        # Best pick = biggest dip among what you do NOT hold yet; if you hold them all, fall back to the top one.
+        best = next((x for x in items if not x.get("held")), items[0])
+        rest = [x for x in items if x["name"] != best["name"]]
+        st.markdown(
+            '<div style="font-size:0.68rem;text-transform:uppercase;letter-spacing:.09em;'
+            'opacity:0.5;margin-bottom:2px">'
+            + ("⭐ Best pick — biggest dip vs 20-DMA, not held yet" if not best.get("held")
+               else "⭐ Top pick — you already hold every one in this shortlist")
+            + '</div>',
+            unsafe_allow_html=True,
+        )
+        _render_fresh_suggestions([best])
+        if rest:
+            with st.expander(f"See all {len(items)} picks in {title} (biggest dip first)", expanded=False):
+                _render_fresh_suggestions(rest)
+
+
+def _held_fields(name: str) -> dict:
+    h = dm.load_holdings()
+    r = h[h["etfName"].astype(str) == name] if not h.empty else h
+    if r.empty:
+        return {"held": False, "heldQty": 0, "heldAvg": 0.0}
+    return {"held": True, "heldQty": int(r.iloc[0]["totalQuantity"]), "heldAvg": float(r.iloc[0]["averagePrice"])}
+
+
 def _render_fresh_suggestions(suggestions: list[dict]) -> None:
 
     for s in suggestions:
@@ -1787,7 +1851,15 @@ def _render_fresh_suggestions(suggestions: list[dict]) -> None:
                 unsafe_allow_html=True,
             )
 
-            with st.expander(f"Buy {s['name']}", expanded=False):
+            if s.get("held"):
+                st.markdown(
+                    f'<div style="margin:2px 0 6px;padding:5px 10px;border-radius:8px;'
+                    f'background:rgba(46,204,113,0.12);color:#2ecc71;font-size:0.82rem;display:inline-block">'
+                    f'✅ You already hold <b>{int(s["heldQty"])}</b> @ avg ₹{float(s["heldAvg"]):,.2f} '
+                    f'(now ₹{s["price"]:,.2f})</div>',
+                    unsafe_allow_html=True,
+                )
+            with st.expander(f"{'Buy more' if s.get('held') else 'Buy'} {s['name']}", expanded=False):
                 cc1, cc2 = st.columns(2)
                 price = cc1.number_input(
                     "Price", min_value=0.0, value=float(s["price"]), step=0.05, key=f"sug_p_{s['name']}"
@@ -1829,7 +1901,8 @@ def _render_fresh_suggestions(suggestions: list[dict]) -> None:
                 )
 
                 if st.button(
-                    "✅ Review & Buy", key=f"sug_buy_{s['name']}", use_container_width=True, type="primary"
+                    "✅ Review & Buy more" if s.get("held") else "✅ Review & Buy",
+                    key=f"sug_buy_{s['name']}", use_container_width=True, type="primary"
                 ):
                     _buy_dialog(
                         name=s["name"],
@@ -1914,6 +1987,7 @@ def page_listed_etfs() -> None:
             "name": str(_r["name"]), "type": str(_r["type"]), "price": _cmp,
             "quantity": max(1, math.ceil(user.investment / 25 / _cmp)) if user.investment > 0 else 1,
             "dip": float(_dip) * 100 if pd.notna(_dip) else 0.0,
+            **_held_fields(str(_r["name"])),
         })
     if picks:
         _render_fresh_suggestions(picks)
