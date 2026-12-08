@@ -458,7 +458,7 @@ def load_user() -> UserSettings:
         dividendPercentage=float(row.get("dividendPercentage", 0) or 0),
         sellProfitTarget=float(row.get("sellProfitTarget", 3) or 3),
         buyInDipThreshold=float(row.get("buyInDipThreshold", 2.5) or 2.5),
-        amcAmount=float(row.get("amcAmount", 18.88) or 18.88),
+        amcAmount=(18.88 if row.get("amcAmount") in (None, "") else float(row.get("amcAmount"))),  # 0 = Kotak AMC off (Zerodha-only)
         lastAmcDate=str(row.get("lastAmcDate", "") or ""),
         totalDeposited=float(row.get("totalDeposited", 0) or 0),
         defaultPageSize=int(row.get("defaultPageSize", 20) or 20),

@@ -180,7 +180,7 @@ Checked against the Zerodha P&L/ledger: within about ₹0.1 per trade.
 - **Zerodha AMC:** ₹88.50 every 91 days from 2026-09-21; first year free, so the first automatic
   charge is 2027-12-20. Config in Firestore `meta/zerodha` (defaults in `ZERODHA_AMC_DEFAULTS`);
   set `freeUntil` empty if Zerodha charges earlier. `check_and_apply_zerodha_amc` runs in `ensure_state`.
-- **Kotak AMC** (₹59 monthly, `check_and_apply_amc`) keeps running while the Kotak demat stays open.
+- **Kotak AMC** (`check_and_apply_amc`) is switched OFF: `amcAmount = 0` in `meta/user` since 2026-12-08. Kotak's ₹59 is charged to the Kotak account, not Zerodha cash, so it must not reduce app cash. Do not set `amcAmount` back above 0.
 
 ---
 

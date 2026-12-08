@@ -25,9 +25,9 @@ st.set_page_config(
 )
 
 # Bump on every deploy so the sidebar shows which build is live.
-APP_VERSION = "v1.4"
-APP_VERSION_DATE = "2026-11-26"
-APP_VERSION_NOTE = "Suggestions by category (best not-held first); Home tags holdings that are in Suggestions"
+APP_VERSION = "v1.5"
+APP_VERSION_DATE = "2026-12-08"
+APP_VERSION_NOTE = "Kotak AMC switched off (amcAmount 0 now respected); Bajaj holding fixed"
 
 
 def _git_short_hash() -> str:
